@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# تثبيت تجريبي كامل على VM (Ubuntu/Debian) بأمر واحد. للاختبار فقط.
+#   git clone https://github.com/huseinst2004-dev/corp-mail /opt/corpmail
+#   sudo bash /opt/corpmail/scripts/vm_install.sh
+# متغيرات اختيارية:  SERVER_IP=192.168.10.10  CLAMD=y (تفعيل ClamAV، يحتاج 8GB+)  MAILCOW_API_KEY=...  TZ_NAME=Asia/Baghdad
+# كلمات المرور المولّدة تُحفظ في /root/corpmail-credentials.txt
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "شغّله بـ sudo"; exit 1; }
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+MC=/opt/mailcow-dockerized
+CREDS=/root/corpmail-credentials.txt
+SERVER_IP="${SERVER_IP:-$(hostname -I | awk '{print $1}')}"
+TZ_NAME="${TZ_NAME:-Asia/Baghdad}"
+rnd() { openssl rand -base64 24 | tr -d '/+=' | cut -c1-20; }
+step() { echo; echo "=== $* ==="; }
+wait_for() { # wait_for "وصف" أمر...
+  local what="$1"; shift; local i
+  for i in $(seq 1 90); do "$@" >/dev/null 2>&1 && return 0; sleep 10; done
+  echo "انتهت المهلة بانتظار: $what" >&2; exit 1
+}
+
+step "1/8 الحزم والـ Docker (IP السيرفر: $SERVER_IP)"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq dnsmasq git python3 restic curl openssl ca-certificates >/dev/null
+command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh
+hostnamectl set-hostname mail.corp.local
+grep -q "mail.corp.local" /etc/hosts || echo "$SERVER_IP mail.corp.local cloud.corp.local autodiscover.corp.local autoconfig.corp.local" >> /etc/hosts
+mkdir -p /data/cloud/{db,html,files,archiver-index}
+
+step "2/8 DNS داخلي (dnsmasq)"
+sed "s/192\.168\.10\.10/$SERVER_IP/g" "$REPO/dns/dnsmasq.conf" > /etc/dnsmasq.conf
+systemctl enable --now dnsmasq && systemctl restart dnsmasq
+
+step "3/8 سلطة الشهادات"
+bash "$REPO/scripts/ca-setup.sh"
+
+step "4/8 mailcow"
+[ -d "$MC" ] || git clone --depth 1 https://github.com/mailcow/mailcow-dockerized "$MC"
+cd "$MC"
+[ -f mailcow.conf ] || MAILCOW_HOSTNAME=mail.corp.local MAILCOW_TZ="$TZ_NAME" MAILCOW_BRANCH=master ./generate_config.sh
+sed -i 's/^SKIP_LETS_ENCRYPT=.*/SKIP_LETS_ENCRYPT=y/' mailcow.conf
+sed -i "s/^SKIP_CLAMD=.*/SKIP_CLAMD=$([ "${CLAMD:-n}" = y ] && echo n || echo y)/" mailcow.conf
+sed -i 's/^ADDITIONAL_SAN=.*/ADDITIONAL_SAN=cloud.corp.local/' mailcow.conf
+cp /etc/corp-ca/fullchain.pem data/assets/ssl/cert.pem
+cp /etc/corp-ca/server.key    data/assets/ssl/key.pem
+cp "$REPO/mailcow/data/conf/nginx/cloud.corp.local.conf" data/conf/nginx/
+mkdir -p data/conf/postfix
+grep -q '^message_size_limit' data/conf/postfix/extra.cf 2>/dev/null || echo 'message_size_limit = 20971520' >> data/conf/postfix/extra.cf
+docker compose pull -q
+docker compose up -d
+MC_PROJECT=$(grep '^COMPOSE_PROJECT_NAME=' mailcow.conf | cut -d= -f2)
+echo "بانتظار تشغيل لوحة mailcow (قد يستغرق عدة دقائق)..."
+wait_for "mailcow web" curl -ksf --resolve mail.corp.local:443:127.0.0.1 -o /dev/null https://mail.corp.local/
+
+step "5/8 مفتاح API"
+if [ -z "${MAILCOW_API_KEY:-}" ]; then
+  echo "من المتصفح: https://$SERVER_IP  (مستخدم admin وكلمة moohoo، غيّرها فوراً)"
+  echo "System → Access → Edit administrator details → API → فعّل Read/Write، وأضف شبكتك أو فعّل 'Skip IP check'، ثم انسخ المفتاح."
+  read -rp "الصق مفتاح API هنا: " MAILCOW_API_KEY
+fi
+export MAILCOW_API_KEY
+
+step "6/8 كلمات المرور وملف .env"
+cd "$REPO"
+if [ ! -f .env ]; then
+  cat > .env <<EOF
+COMPOSE_PROJECT_NAME=cloud
+MAILCOW_NET=${MC_PROJECT}_mailcow-network
+DB_ROOT_PASS=$(rnd)
+DB_PASS=$(rnd)
+REDIS_PASS=$(rnd)
+NC_ADMIN_PASS=$(rnd)
+ARCH_MAIL_PASS=$(rnd)
+ARCH_NC_APP_PASS=$(rnd)
+EOF
+  chmod 600 .env
+fi
+set -a; . ./.env; set +a
+export ARCH_MAIL_PASS
+bash scripts/bootstrap_mailcow.sh
+
+step "7/8 Nextcloud + الأرشيف"
+cp /etc/corp-ca/ca.pem nextcloud/corp-ca.crt
+docker compose -f docker-compose.cloud.yml up -d --build db redis nextcloud nc-cron
+echo "بانتظار تثبيت Nextcloud..."
+wait_for "nextcloud install" sh -c "docker exec -u www-data cloud-nextcloud-1 php occ status | grep -q 'installed: true'"
+ARCH_NC_PASS="$ARCH_NC_APP_PASS" bash scripts/nextcloud_setup.sh
+docker compose -f docker-compose.cloud.yml up -d --build archiver
+
+step "8/8 مستخدمان تجريبيان"
+: > "$CREDS"; chmod 600 "$CREDS"
+{
+  echo "mailcow admin: https://mail.corp.local  (admin / moohoo -> غيّرها)"
+  echo "nextcloud admin: admin / $NC_ADMIN_PASS"
+  echo "archivebot: $ARCH_NC_APP_PASS   arch-in/out: $ARCH_MAIL_PASS"
+} >> "$CREDS"
+for u in test1 test2; do
+  p="$(rnd)"
+  bash scripts/provision_user.sh "$u" "Test $u" "$p" >/dev/null && echo "$u@corp.local / $p" >> "$CREDS"
+done
+
+cat <<EOF
+
+انتهى. البيانات في $CREDS
+اختبر:
+  1) من جهازك: اجعل DNS = $SERVER_IP (أو أضف mail.corp.local/cloud.corp.local لملف hosts) وثبّت /etc/corp-ca/ca.pem
+  2) https://mail.corp.local  سجّل دخول test1 (سيطلب تغيير كلمة المرور أول مرة) وأرسل لـ test2 رسالة بمرفق
+  3) docker logs -f cloud-archiver-1 → يجب أن ترى سطر [+] in/out
+  4) https://cloud.corp.local  بنفس بيانات البريد (يظهر مجلد الأرشيف خلال ~10 دقائق)
+EOF
