@@ -2,7 +2,7 @@
 # تثبيت تجريبي كامل على VM (Ubuntu/Debian) بأمر واحد. للاختبار فقط.
 #   git clone https://github.com/huseinst2004-dev/corp-mail /opt/corpmail
 #   sudo bash /opt/corpmail/scripts/vm_install.sh
-# متغيرات اختيارية:  SERVER_IP=192.168.10.10  CLAMD=y (تفعيل ClamAV، يحتاج 8GB+)  MAILCOW_API_KEY=...  TZ_NAME=Asia/Baghdad
+# متغيرات اختيارية:  UPSTREAM_DNS=10.0.2.3 (إن فشل unbound)  SERVER_IP=192.168.10.10  CLAMD=y (تفعيل ClamAV، يحتاج 8GB+)  MAILCOW_API_KEY=...  TZ_NAME=Asia/Baghdad
 # كلمات المرور المولّدة تُحفظ في /root/corpmail-credentials.txt
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "شغّله بـ sudo"; exit 1; }
@@ -43,6 +43,10 @@ cd "$MC"
 sed -i 's/^SKIP_LETS_ENCRYPT=.*/SKIP_LETS_ENCRYPT=y/' mailcow.conf
 sed -i "s/^SKIP_CLAMD=.*/SKIP_CLAMD=$([ "${CLAMD:-n}" = y ] && echo n || echo y)/" mailcow.conf
 sed -i 's/^ADDITIONAL_SAN=.*/ADDITIONAL_SAN=cloud.corp.local/' mailcow.conf
+# شبكات تمنع الاستعلام المباشر للجذور (VM بـNAT مثلاً) تُفشل فحص unbound: مرّر إلى DNS الشبكة
+if [ -n "${UPSTREAM_DNS:-}" ] && ! grep -q '^forward-zone' data/conf/unbound/unbound.conf; then
+  printf '\nforward-zone:\n  name: "."\n  forward-addr: %s\n' "$UPSTREAM_DNS" >> data/conf/unbound/unbound.conf
+fi
 cp /etc/corp-ca/fullchain.pem data/assets/ssl/cert.pem
 cp /etc/corp-ca/server.key    data/assets/ssl/key.pem
 cp "$REPO/mailcow/data/conf/nginx/cloud.corp.local.conf" data/conf/nginx/
