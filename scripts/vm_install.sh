@@ -98,6 +98,8 @@ fi
 set -a; . ./.env; set +a
 export ARCH_MAIL_PASS
 bash scripts/bootstrap_mailcow.sh
+# زر الاتصال الصوتي داخل واجهة البريد (يفتح Nextcloud Talk)
+grep -q mc-call-btn "$MC/data/conf/sogo/custom-sogo.js" 2>/dev/null || cat "$REPO/mailcow/call-button.js" >> "$MC/data/conf/sogo/custom-sogo.js"
 # SOGo يقرأ النطاقات عند إقلاعه فقط: أعد تشغيله بعد إضافة النطاق وإلا يظهر Unauthorized عند فتح Webmail
 ( cd "$MC" && docker compose restart sogo-mailcow memcached-mailcow >/dev/null )
 
