@@ -11,8 +11,13 @@ occ app:enable  user_external admin_audit
 
 # مصادقة IMAP على Dovecot = حساب موحّد. لا تُنشئ مستخدمين محليين بنفس الأسماء:
 # الحساب يُنشأ تلقائياً عند أول دخول، وكلمة مروره تبقى في Dovecot (تغييرها في mailcow يسري فوراً).
-occ config:system:set user_backends 0 class        --value OC_User_IMAP
-occ config:system:set user_backends 0 arguments 0  --value '{mail.corp.local:993/imap/ssl}INBOX'
+occ config:system:set user_backends 0 class        --value 'OCA\UserExternal\IMAP'
+# user_external >= 3.x: معاملات منفصلة (المضيف، المنفذ، التشفير، النطاق، حذف النطاق=false لنبقي البريد الكامل اسماً للدخول)
+occ config:system:set user_backends 0 arguments 0 --value mail.corp.local
+occ config:system:set user_backends 0 arguments 1 --value 993 --type integer
+occ config:system:set user_backends 0 arguments 2 --value ssl
+occ config:system:set user_backends 0 arguments 3 --value ''
+occ config:system:set user_backends 0 arguments 4 --value false --type boolean
 
 occ config:system:set default_phone_region --value IQ
 occ config:system:set filelocking.enabled --type boolean --value true
