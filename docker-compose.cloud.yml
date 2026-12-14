@@ -1,0 +1,84 @@
+# الخزن السحابي + الأرشفة + DNS الداخلي. يعمل بجانب mailcow (له compose خاص).
+# ابدأ mailcow أولاً (ينشئ الشبكة 172.22.1.0/24) ثم: docker compose -f docker-compose.cloud.yml up -d
+services:
+  db:
+    image: mariadb:11
+    restart: always
+    command: --transaction-isolation=READ-COMMITTED --binlog-format=ROW
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASS}
+      MYSQL_DATABASE: nextcloud
+      MYSQL_USER: nextcloud
+      MYSQL_PASSWORD: ${DB_PASS}
+    volumes: [ "/data/cloud/db:/var/lib/mysql" ]
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: redis-server --requirepass ${REDIS_PASS}
+
+  nextcloud:
+    image: nextcloud:29-apache
+    restart: always
+    depends_on: [db, redis]
+    # يُربط على بوابة شبكة mailcow ليصله nginx-mailcow كـ reverse proxy
+    ports: [ "172.22.1.1:8081:80" ]
+    environment:
+      MYSQL_HOST: db
+      MYSQL_DATABASE: nextcloud
+      MYSQL_USER: nextcloud
+      MYSQL_PASSWORD: ${DB_PASS}
+      REDIS_HOST: redis
+      REDIS_HOST_PASSWORD: ${REDIS_PASS}
+      NEXTCLOUD_ADMIN_USER: admin
+      NEXTCLOUD_ADMIN_PASSWORD: ${NC_ADMIN_PASS}
+      NEXTCLOUD_TRUSTED_DOMAINS: "cloud.corp.local nextcloud"
+      TRUSTED_PROXIES: 172.22.1.0/24
+      OVERWRITEPROTOCOL: https
+      OVERWRITEHOST: cloud.corp.local
+      PHP_UPLOAD_LIMIT: 20G        # الملفات الكبيرة تُرفع مقسّمة (chunked) فتتحمل انقطاع اللاسلكي
+      PHP_MEMORY_LIMIT: 1G
+      APACHE_BODY_LIMIT: 0
+    extra_hosts: [ "mail.corp.local:host-gateway" ]   # لمصادقة IMAP على Dovecot
+    volumes:
+      - /data/cloud/html:/var/www/html
+      - /data/cloud/files:/var/www/html/data
+      - /etc/corp-ca/ca.pem:/usr/local/share/ca-certificates/corp-ca.crt:ro
+
+  nc-cron:
+    image: nextcloud:29-apache
+    restart: always
+    entrypoint: /cron.sh
+    depends_on: [nextcloud]
+    volumes:
+      - /data/cloud/html:/var/www/html
+      - /data/cloud/files:/var/www/html/data
+
+  archiver:
+    image: python:3.12-slim
+    restart: always
+    depends_on: [nextcloud]
+    command: sh -c "pip install -q requests && python -u /app/archiver.py"
+    environment:
+      IMAP_HOST: mail.corp.local
+      IMAP_USER_IN: arch-in@corp.local
+      IMAP_USER_OUT: arch-out@corp.local
+      IMAP_PASS: ${ARCH_MAIL_PASS}
+      NC_URL: http://nextcloud/remote.php/dav/files/archivebot
+      NC_USER: archivebot
+      NC_PASS: ${ARCH_NC_APP_PASS}
+      LOCAL_DOMAIN: corp.local
+      INDEX_DB: /index/archive.db
+      SSL_CAFILE: /ca.pem
+    extra_hosts: [ "mail.corp.local:host-gateway" ]
+    volumes:
+      - ./scripts/archiver.py:/app/archiver.py:ro
+      - /data/cloud/archiver-index:/index
+      - /etc/corp-ca/ca.pem:/ca.pem:ro
+
+  dns:
+    image: 4km3/dnsmasq:2.90-r3
+    restart: always
+    cap_add: [NET_ADMIN]
+    network_mode: host            # يستمع على 53 للشبكة المحلية
+    volumes: [ "./dns/dnsmasq.conf:/etc/dnsmasq.conf:ro" ]
