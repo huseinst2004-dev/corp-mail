@@ -55,6 +55,20 @@ echo "بانتظار تشغيل لوحة mailcow (قد يستغرق عدة دق�
 wait_for "mailcow web" curl -ksf --resolve mail.corp.local:443:127.0.0.1 -o /dev/null https://mail.corp.local/
 
 step "5/8 مفتاح API"
+api_ok() { curl -ksf --resolve mail.corp.local:443:127.0.0.1 -H "X-API-Key: $1" \
+  https://mail.corp.local/api/v1/get/status/version -o /dev/null; }
+if [ -z "${MAILCOW_API_KEY:-}" ] && [ "${AUTO_API_KEY:-y}" = y ]; then
+  # للاختبار: توليد مفتاح rw مباشرة في قاعدة mailcow (يتجاوز فحص IP). فشله ليس خطأً: ننتقل للإدخال اليدوي.
+  K="$(rnd | cut -c1-6)-$(rnd | cut -c1-6)-$(rnd | cut -c1-6)-$(rnd | cut -c1-6)-$(rnd | cut -c1-6)"
+  if ( cd "$MC" && set -a && . ./mailcow.conf && set +a &&
+       docker compose exec -T mysql-mailcow mysql -u"$DBUSER" -p"$DBPASS" "$DBNAME" \
+       -e "INSERT INTO api (api_key, allow_from, skip_ip_check, created, access, active) VALUES ('$K','',1,NOW(),'rw',1);" ) 2>/dev/null \
+     && api_ok "$K"; then
+    MAILCOW_API_KEY="$K"; echo "تم توليد مفتاح API تلقائياً."
+  else
+    echo "تعذّر التوليد التلقائي للمفتاح؛ سيُطلب منك يدوياً."
+  fi
+fi
 if [ -z "${MAILCOW_API_KEY:-}" ]; then
   echo "من المتصفح: https://$SERVER_IP  (مستخدم admin وكلمة moohoo، غيّرها فوراً)"
   echo "System → Access → Edit administrator details → API → فعّل Read/Write، وأضف شبكتك أو فعّل 'Skip IP check'، ثم انسخ المفتاح."
