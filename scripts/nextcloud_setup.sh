@@ -26,6 +26,13 @@ occ config:system:set maintenance_window_start --type integer --value 1
 occ config:app:set files max_chunk_size --value 10485760     # 10MB لكل قطعة: يتحمل اللاسلكي
 occ config:app:set files default_quota --value "20 GB"       # حصة السحابة الافتراضية لكل مستخدم
 
+# مكالمات صوتية/فيديو داخل الشبكة (Nextcloud Talk): نفس حساب البريد. شبكة بلا إنترنت: بلا STUN/TURN عام،
+# فالحاسبات على نفس الشبكة تتصل مباشرة. (للاتصال عبر شبكات مختلفة أضف coturn لاحقاً.)
+occ app:install spreed || true
+occ app:enable spreed
+occ config:app:set spreed stun_servers --value '[]'
+occ config:app:set spreed turn_servers --value '[]'
+
 # سجل التدقيق (رفع/تنزيل/مشاركة/حذف) في ملف مستقل
 occ config:system:set log_type --value file
 occ config:system:set logfile_audit --value /var/www/html/data/audit.log
