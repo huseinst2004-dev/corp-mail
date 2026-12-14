@@ -7,6 +7,7 @@ MC=/opt/mailcow-dockerized
 NC=${NC_CONTAINER:-cloud-nextcloud-1}          # يتطلب COMPOSE_PROJECT_NAME=cloud في .env
 DB=${DB_CONTAINER:-cloud-db-1}
 
+mkdir -p /backup/mailcow /backup/restic
 restic snapshots >/dev/null 2>&1 || restic init
 
 # 1) البريد + قواعد mailcow (سكربت mailcow الرسمي)
