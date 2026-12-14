@@ -98,6 +98,8 @@ fi
 set -a; . ./.env; set +a
 export ARCH_MAIL_PASS
 bash scripts/bootstrap_mailcow.sh
+# SOGo يقرأ النطاقات عند إقلاعه فقط: أعد تشغيله بعد إضافة النطاق وإلا يظهر Unauthorized عند فتح Webmail
+( cd "$MC" && docker compose restart sogo-mailcow memcached-mailcow >/dev/null )
 
 step "7/8 Nextcloud + الأرشيف"
 cp /etc/corp-ca/ca.pem nextcloud/corp-ca.crt
