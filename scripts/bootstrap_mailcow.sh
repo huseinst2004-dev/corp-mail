@@ -12,7 +12,9 @@ api() {
 }
 
 # حصة النطاق الكلية (MB) يجب أن تغطي مجموع الصناديق: 100×5GB + صندوقا الأرشفة 2×100GB ≈ 700GB
-api add/domain '{"domain":"corp.local","active":"1","quota":"819200","mailboxes":"200","defquota":"5120","maxquota":"20480"}'
+api add/domain '{"domain":"corp.local","active":"1","quota":"819200","mailboxes":"200","defquota":"5120","maxquota":"102400"}'
+# إعادة التشغيل على نطاق موجود: ثبّت الحدود (حد الصندوق يجب أن يستوعب صندوقي الأرشفة 100GB)
+api edit/domain '{"items":["corp.local"],"attr":{"quota":"819200","maxquota":"102400","defquota":"5120"}}'
 
 PASS_JSON=$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$ARCH_MAIL_PASS")
 for b in arch-in arch-out; do
