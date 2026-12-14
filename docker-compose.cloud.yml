@@ -1,5 +1,14 @@
-# الخزن السحابي + الأرشفة + DNS الداخلي. يعمل بجانب mailcow (له compose خاص).
-# ابدأ mailcow أولاً (ينشئ الشبكة 172.22.1.0/24) ثم: docker compose -f docker-compose.cloud.yml up -d
+# الخزن السحابي + الأرشفة. يعمل بجانب mailcow (له compose خاص) ويشاركه شبكته.
+# ابدأ mailcow أولاً (يُنشئ الشبكة) ثم:  docker compose -f docker-compose.cloud.yml up -d --build
+# في .env يجب: COMPOSE_PROJECT_NAME=cloud  و  MAILCOW_NET=mailcowdockerized_mailcow-network
+# (تحقق من الاسم:  docker network ls | grep mailcow)
+#
+# لا يُنشر أي منفذ على المضيف: nginx-mailcow يصل إلى Nextcloud عبر الاسم nc-web داخل شبكة mailcow.
+networks:
+  mailcow:
+    external: true
+    name: ${MAILCOW_NET}
+
 services:
   db:
     image: mariadb:11
@@ -18,11 +27,14 @@ services:
     command: redis-server --requirepass ${REDIS_PASS}
 
   nextcloud:
-    image: nextcloud:29-apache
+    build: ./nextcloud
+    image: corpmail/nextcloud:29
     restart: always
     depends_on: [db, redis]
-    # يُربط على بوابة شبكة mailcow ليصله nginx-mailcow كـ reverse proxy
-    ports: [ "172.22.1.1:8081:80" ]
+    networks:
+      default: {}
+      mailcow:
+        aliases: [nc-web]
     environment:
       MYSQL_HOST: db
       MYSQL_DATABASE: nextcloud
@@ -32,21 +44,20 @@ services:
       REDIS_HOST_PASSWORD: ${REDIS_PASS}
       NEXTCLOUD_ADMIN_USER: admin
       NEXTCLOUD_ADMIN_PASSWORD: ${NC_ADMIN_PASS}
-      NEXTCLOUD_TRUSTED_DOMAINS: "cloud.corp.local nextcloud"
+      NEXTCLOUD_TRUSTED_DOMAINS: "cloud.corp.local nextcloud nc-web"
       TRUSTED_PROXIES: 172.22.1.0/24
       OVERWRITEPROTOCOL: https
       OVERWRITEHOST: cloud.corp.local
-      PHP_UPLOAD_LIMIT: 20G        # الملفات الكبيرة تُرفع مقسّمة (chunked) فتتحمل انقطاع اللاسلكي
+      PHP_UPLOAD_LIMIT: 20G
       PHP_MEMORY_LIMIT: 1G
       APACHE_BODY_LIMIT: 0
-    extra_hosts: [ "mail.corp.local:host-gateway" ]   # لمصادقة IMAP على Dovecot
+    extra_hosts: [ "mail.corp.local:host-gateway" ]   # لمصادقة IMAP على Dovecot عبر المنفذ 993 المنشور
     volumes:
       - /data/cloud/html:/var/www/html
       - /data/cloud/files:/var/www/html/data
-      - /etc/corp-ca/ca.pem:/usr/local/share/ca-certificates/corp-ca.crt:ro
 
   nc-cron:
-    image: nextcloud:29-apache
+    image: corpmail/nextcloud:29
     restart: always
     entrypoint: /cron.sh
     depends_on: [nextcloud]
@@ -55,10 +66,12 @@ services:
       - /data/cloud/files:/var/www/html/data
 
   archiver:
-    image: python:3.12-slim
+    build:
+      context: .
+      dockerfile: archiver/Dockerfile
+    image: corpmail/archiver:1
     restart: always
     depends_on: [nextcloud]
-    command: sh -c "pip install -q requests && python -u /app/archiver.py"
     environment:
       IMAP_HOST: mail.corp.local
       IMAP_USER_IN: arch-in@corp.local
@@ -70,15 +83,10 @@ services:
       LOCAL_DOMAIN: corp.local
       INDEX_DB: /index/archive.db
       SSL_CAFILE: /ca.pem
+      AUDITORS_GROUP: auditors
     extra_hosts: [ "mail.corp.local:host-gateway" ]
     volumes:
-      - ./scripts/archiver.py:/app/archiver.py:ro
       - /data/cloud/archiver-index:/index
       - /etc/corp-ca/ca.pem:/ca.pem:ro
 
-  dns:
-    image: 4km3/dnsmasq:2.90-r3
-    restart: always
-    cap_add: [NET_ADMIN]
-    network_mode: host            # يستمع على 53 للشبكة المحلية
-    volumes: [ "./dns/dnsmasq.conf:/etc/dnsmasq.conf:ro" ]
+# DNS: يُثبَّت dnsmasq على المضيف مباشرة (apt install dnsmasq) بدل الحاوية — انظر README.

@@ -26,7 +26,7 @@
                   │        │ nginx يوجّه cloud.corp.local           │       │
                   │  ┌─────▼──────────────── Nextcloud ──┐   ┌──────┴─────┐ │
                   │  │ ملفات المستخدمين + روابط مشاركة   │◄──│ archiver   │ │
-                  │  │ Group Folder "Mail-Archive"       │WebDAV│ (Python) │ │
+                  │  │ مجلد Mail-Archive (مشاركات للقراءة فقط)       │WebDAV│ (Python) │ │
                   │  │ مصادقة IMAP على Dovecot (حساب موحّد)│   │ SQLite FTS │ │
                   │  │ MariaDB + Redis + Audit Log       │   └────────────┘ │
                   │  └───────────────────────────────────┘                  │
@@ -62,7 +62,9 @@
 
 1. Ubuntu/Debian Server، IP ثابت، `/data` على RAID10، `hostnamectl set-hostname mail.corp.local`.
 2. تثبيت Docker + compose plugin.
-3. DNS: عدّل IP في `dns/dnsmasq.conf` ثم اضبط DHCP على الراوتر ليوزّع 192.168.10.10 كـ DNS.
+   > **الشبكة بلا إنترنت:** التثبيت الأول يحتاج إنترنت مرة واحدة (صور Docker، git لـ mailcow، تطبيق `user_external`، `pip`). نفّذه من جهاز متصل ثم انقل الصور (`docker save/load`) أو استعمل مرآة داخلية. تحديثات ClamAV تحتاج مرآة أو تُعطَّل (`SKIP_CLAMD=y`) في الشبكة المعزولة.
+3. DNS: على المضيف `apt install dnsmasq`، انسخ `dns/dnsmasq.conf` إلى `/etc/dnsmasq.conf` وعدّل IP، ثم `systemctl restart dnsmasq`، واضبط DHCP على الراوتر ليوزّع 192.168.10.10 كـ DNS.
+   > تنبيه: اللاحقة `.local` محجوزة لـ mDNS، وقد تُبطئ ويندوز/macOS أو تفشل في بعض الحالات. إن ظهرت مشاكل تحليل أسماء فغيّر النطاق إلى `corp.lan` أو `corp.internal` (استبدل في الملفات كلها).
 4. CA: `sudo bash scripts/ca-setup.sh`.
 5. mailcow:
    ```
@@ -71,23 +73,19 @@
    ```
    في `mailcow.conf`: `SKIP_LETS_ENCRYPT=y`, `ADDITIONAL_SAN=cloud.corp.local`, `SKIP_CLAMD=n`.
    انسخ `fullchain.pem`→`data/assets/ssl/cert.pem` و`server.key`→`key.pem`، وانسخ `mailcow/data/conf/nginx/cloud.corp.local.conf` إلى `data/conf/nginx/`، ثم `docker compose up -d`.
-   من لوحة الإدارة: أضف النطاق `corp.local`، أنشئ `arch-in@` و`arch-out@` وفعّل API Key.
-6. BCC: *Configuration → Routing → BCC Maps*: نوع **Recipient** (واردة) → `arch-in@corp.local`، نوع **Sender** (صادرة) → `arch-out@corp.local` على نطاق `corp.local`.
-   (ملاحظة: داخلي→داخلي ينتج نسختين، واحدة في كل اتجاه؛ هذا مقصود.)
-7. السحابة: أنشئ `.env` (DB_ROOT_PASS, DB_PASS, REDIS_PASS, NC_ADMIN_PASS, ARCH_MAIL_PASS, ARCH_NC_APP_PASS) ثم  
-   `docker compose -f docker-compose.cloud.yml up -d db redis nextcloud nc-cron dns`
-8. إعداد Nextcloud (مرة واحدة):
-   ```
-   occ app:install user_external ; occ app:enable files_accesscontrol groupfolders admin_audit
-   ```
-   في `config.php`: `'user_backends'=>[['class'=>'OC_User_IMAP','arguments'=>['{mail.corp.local:993/imap/ssl}INBOX']]]`,
-   `'default_phone_region'`, `'filelocking.enabled'=>true`. أنشئ مستخدم `archivebot` (ومعه App Password) وGroup Folder باسم `Mail-Archive` مع ACL لكل مستخدم على مجلده فقط + مجموعة "المدققون" ترى الكل. ثم شغّل `archiver` .
+   من لوحة الإدارة أنشئ API Key (read-write)، ثم نفّذ `scripts/bootstrap_mailcow.sh` (ينشئ النطاق وصندوقي الأرشفة وقاعدتي BCC).
+6. حجم الرسالة: في `mailcow-dockerized/data/conf/postfix/extra.cf` ضع `message_size_limit = 20971520` (20MB) ثم أعد تشغيل postfix.
+7. السحابة: أنشئ `.env` من `.env.example` (ويحتوي COMPOSE_PROJECT_NAME وMAILCOW_NET وكلمات المرور) ثم  
+   `docker compose -f docker-compose.cloud.yml up -d --build db redis nextcloud nc-cron`
+   (الصورة تُبنى مع امتداد imap والـCA الداخلية؛ لا منفذ منشور على المضيف، وnginx-mailcow يصل إلى Nextcloud عبر شبكة mailcow).
+8. `scripts/nextcloud_setup.sh` (مرة واحدة): يضبط مصادقة IMAP والحصة الافتراضية وسجل التدقيق وحساب `archivebot` ومجموعة `auditors`. ثم شغّل `docker compose -f docker-compose.cloud.yml up -d archiver`.
+   **حساب Nextcloud لكل مستخدم يُنشأ تلقائياً عند أول دخول له** (لا تنشئه يدوياً حتى لا ينفصل عن كلمة مرور البريد). عندها يشارك archiver مجلد أرشيفه معه قراءةً فقط خلال ≤10 دقائق، والمدققون يرون الجذر كله.
 9. المستخدمون: `scripts/provision_user.sh` (أو CSV لـ100 مستخدم دفعة واحدة).
 10. النسخ: `crontab` لـ `scripts/backup.sh`، واختبر **استعادة فعلية** على VM كل ربع سنة.
 
 ## 5) الملاءمة للوصلات اللاسلكية
 
-- حدّ المرفق المباشر **15–20MB** (`MESSAGE_SIZE_LIMIT`)، وما فوقه يُرفع إلى Nextcloud ويُرسَل رابطاً (Thunderbird FileLink / إضافة Outlook لـ Nextcloud). هذا يخفف الحمل عن البريد والوصلة.
+- حدّ المرفق المباشر **15–20MB** (`message_size_limit` في Postfix)، وما فوقه يُرفع إلى Nextcloud ويُرسَل رابطاً (Thunderbird FileLink / إضافة Outlook لـ Nextcloud). هذا يخفف الحمل عن البريد والوصلة.
 - Nextcloud: رفع مقسّم بحجم 10MB مع استئناف؛ مهلات nginx بساعة.
 - عملاء Outlook: وضع **Cached Exchange / IMAP محلي**، فالانقطاع اللحظي لا يعطّل القراءة والكتابة وتُرسل الرسائل عند عودة الاتصال.
 - QoS على السويتش/الراديو للمنافذ 993/587/443 وتحديد عرض النطاق للمزامنة الكبيرة ليلاً.

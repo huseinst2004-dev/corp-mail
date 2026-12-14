@@ -1,34 +1,33 @@
 #!/usr/bin/env bash
-# إعداد Nextcloud لمرة واحدة بعد أول تشغيل. يحتاج: ARCH_NC_PASS (كلمة مرور archivebot = ARCH_NC_APP_PASS في .env)
+# إعداد Nextcloud لمرة واحدة بعد أول تشغيل.  ARCH_NC_PASS = نفس ARCH_NC_APP_PASS في .env
+# user_external يُنزَّل من متجر التطبيقات: على شبكة بلا إنترنت نزّله على جهاز آخر
+# إلى nextcloud/custom_apps/user_external قبل الخطوة (مرة واحدة).
 set -euo pipefail
 : "${ARCH_NC_PASS:?}"; C=${NC_CONTAINER:-cloud-nextcloud-1}
 occ() { docker exec -u www-data -e OC_PASS="${OC_PASS:-}" "$C" php occ "$@"; }
 
-# الثقة بالـCA الداخلية داخل الحاوية (أعد تشغيل السطر بعد أي إعادة إنشاء للحاوية)
-docker exec "$C" update-ca-certificates
+occ app:install user_external || true
+occ app:enable  user_external admin_audit
 
-occ app:install user_external   || true
-occ app:install groupfolders    || true
-occ app:enable  admin_audit files_versions groupfolders user_external
+# مصادقة IMAP على Dovecot = حساب موحّد. لا تُنشئ مستخدمين محليين بنفس الأسماء:
+# الحساب يُنشأ تلقائياً عند أول دخول، وكلمة مروره تبقى في Dovecot (تغييرها في mailcow يسري فوراً).
+occ config:system:set user_backends 0 class        --value OC_User_IMAP
+occ config:system:set user_backends 0 arguments 0  --value '{mail.corp.local:993/imap/ssl}INBOX'
 
-# مصادقة IMAP على Dovecot = حساب موحّد
-occ config:system:set user_backends 0 class     --value OC_User_IMAP
-occ config:system:set user_backends 0 arguments 0 --value '{mail.corp.local:993/imap/ssl}INBOX'
 occ config:system:set default_phone_region --value IQ
 occ config:system:set filelocking.enabled --type boolean --value true
 occ config:system:set auth.bruteforce.protection.enabled --type boolean --value true
 occ config:system:set maintenance_window_start --type integer --value 1
-occ config:app:set files max_chunk_size --value 10485760    # 10MB لكل قطعة: يتحمل اللاسلكي
+occ config:app:set files max_chunk_size --value 10485760     # 10MB لكل قطعة: يتحمل اللاسلكي
+occ config:app:set files default_quota --value "20 GB"       # حصة السحابة الافتراضية لكل مستخدم
 
-# حساب الأرشفة (محلي، ليس من IMAP) + مجموعة المدققين
+# سجل التدقيق (رفع/تنزيل/مشاركة/حذف) في ملف مستقل
+occ config:system:set log_type --value file
+occ config:system:set logfile_audit --value /var/www/html/data/audit.log
+
+# حساب الأرشفة (محلي) + مجموعة المدققين. الأرشيف في مجلده الخاص ويُشارَك للقراءة فقط:
+# الجذر للمدققين، ومجلد كل مستخدم له وحده (يتولى archiver.py ذلك تلقائياً).
 OC_PASS="$ARCH_NC_PASS" occ user:add --display-name="Archive Bot" --password-from-env archivebot || true
+occ user:setting archivebot files quota none
 occ group:add auditors || true
-occ group:add archive-writers || true; occ group:adduser archive-writers archivebot
-
-# مجلد الأرشيف المشترك: archivebot يكتب، المدققون يقرؤون
-occ groupfolders:create Mail-Archive
-FID=$(occ groupfolders:list --output=json | python3 -c "import sys,json;print([f['id'] for f in json.load(sys.stdin) if f['mount_point']=='Mail-Archive'][0])")
-occ groupfolders:group "$FID" archive-writers write create delete share
-occ groupfolders:group "$FID" auditors read
-echo "Mail-Archive folder id = $FID"
-# صلاحية كل مستخدم على مجلده فقط (ACL) تُضاف عند إنشائه — انظر provision_user.sh (متغير ARCHIVE_FID)
+echo "أضف المدققين:  occ group:adduser auditors <user@corp.local>   (بعد أول دخول لكل منهم)"
